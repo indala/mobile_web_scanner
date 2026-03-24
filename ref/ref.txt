@@ -1,0 +1,866 @@
+"use client";
+
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Search, Loader2, QrCode, Package, Trash2, Plus } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import PropScanner from "@/components/PropScanner";
+import { toast } from "sonner";
+import { propsService } from "@/lib/api/props";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle,
+    DialogFooter,
+} from "@/components/ui/dialog";
+
+// Sub-components
+import { QuantityModal } from "./_components/QuantityModal";
+import { CompleteSessionModal } from "./_components/CompleteSessionModal";
+import { SessionSuccessCard } from "./_components/SessionSuccessCard";
+
+// Interface mirroring backend Material type
+interface Material {
+    id: string;
+    barcodeId: string;
+    name: string;
+    category?: string;
+    unitCostPerDay?: number;
+    quantityAvailable?: number;
+}
+
+interface ScannedItem {
+    material: Material;
+    quantity: number;
+}
+
+export default function PropScannerPage() {
+    const [manualBarcode, setManualBarcode] = useState("");
+    const [loading, setLoading] = useState(false);
+    const [showScanner, setShowScanner] = useState(false);
+
+    // Scanned items state
+    const [scannedItems, setScannedItems] = useState<ScannedItem[]>([]);
+    const [scannedSessionId, setScannedSessionId] = useState<string | null>(null);
+
+    // Selected material for quantity modal
+    const [selectedMaterial, setSelectedMaterial] = useState<Material | null>(null);
+    const [quantity, setQuantity] = useState<number>(1);
+    const [isQtyDialogOpen, setIsQtyDialogOpen] = useState(false);
+
+    // Error Handling (Not Found)
+    const [isNotFoundDialogOpen, setIsNotFoundDialogOpen] = useState(false);
+    const [failedBarcode, setFailedBarcode] = useState("");
+
+    // Suggestions state
+    const [suggestions, setSuggestions] = useState<Material[]>([]);
+    const [showSuggestions, setShowSuggestions] = useState(false);
+    const [activeBookings, setActiveBookings] = useState<string[]>([]);
+    const [isCopied, setIsCopied] = useState(false);
+
+    useEffect(() => {
+        const fetchActiveBookings = async () => {
+            try {
+                const res = await propsService.getActiveBookings();
+                if (res.success) {
+                    setActiveBookings(res.data);
+                }
+            } catch (err) {
+                console.error("Failed to fetch active bookings");
+            }
+        };
+        fetchActiveBookings();
+    }, []);
+
+    useEffect(() => {
+        const fetchSuggestions = async () => {
+            if (manualBarcode.length < 2) {
+                setSuggestions([]);
+                setShowSuggestions(false);
+                return;
+            }
+            try {
+                const res = await propsService.getAllProps({ search: manualBarcode, limit: "6" });
+                if (res.success) {
+                    setSuggestions(res.data);
+                    setShowSuggestions(true);
+                }
+            } catch (err) {
+                console.error("Error fetching suggestions");
+            }
+        };
+
+        const timer = setTimeout(fetchSuggestions, 300);
+        return () => clearTimeout(timer);
+    }, [manualBarcode]);
+
+    // Handle scan
+    const handleScanResult = useCallback(async (barcode: string) => {
+        setShowScanner(false);
+        setLoading(true);
+        toast.info(`Scanned: ${barcode}. Fetching...`);
+
+        try {
+            const res = await propsService.scanProp(barcode);
+            if (res.success && res.data) {
+                const foundMaterial = res.data;
+
+                if (Number(foundMaterial.quantityAvailable) <= 0) {
+                    toast.error(`${foundMaterial.name} is currently out of stock!`);
+                    return;
+                }
+
+                const existingItem = scannedItems.find(item => item.material.barcodeId === foundMaterial.barcodeId);
+                if (existingItem && existingItem.quantity >= Number(foundMaterial.quantityAvailable)) {
+                    toast.error(`${foundMaterial.name} is already at maximum available stock in this session.`);
+                    return;
+                }
+
+                toast.success(`Found: ${foundMaterial.name}`);
+                setSelectedMaterial({
+                    id: foundMaterial.id,
+                    barcodeId: foundMaterial.barcodeId,
+                    name: foundMaterial.name,
+                    category: foundMaterial.category,
+                    unitCostPerDay: parseFloat(foundMaterial.unitCostPerDay || '0'),
+                    quantityAvailable: Number(foundMaterial.quantityAvailable)
+                });
+                setQuantity(1);
+                setIsQtyDialogOpen(true);
+            } else {
+                setFailedBarcode(barcode);
+                setIsNotFoundDialogOpen(true);
+            }
+        } catch (error: any) {
+            console.error(error);
+            if (error.response?.status === 404) {
+                setFailedBarcode(barcode);
+                setIsNotFoundDialogOpen(true);
+            } else {
+                toast.error("Error communicating with inventory system");
+            }
+        } finally {
+            setLoading(false);
+        }
+    }, [scannedItems]);
+
+    const confirmAddItem = useCallback(() => {
+        if (!selectedMaterial) return;
+
+        setScannedItems(prev => {
+            const existing = prev.find(item => item.material.barcodeId === selectedMaterial.barcodeId);
+            const currentQty = existing ? existing.quantity : 0;
+            const maxAvailable = selectedMaterial.quantityAvailable || 0;
+
+            // Calculate how much MORE we can add
+            const remainingAllowed = Math.max(0, maxAvailable - currentQty);
+            const confirmedAddQty = Math.min(quantity, remainingAllowed);
+
+            if (confirmedAddQty <= 0 && remainingAllowed <= 0) {
+                toast.error(`${selectedMaterial.name} is already at maximum available stock in this session.`);
+                return prev;
+            }
+
+            if (existing) {
+                return prev.map(item =>
+                    item.material.barcodeId === selectedMaterial.barcodeId
+                        ? { ...item, quantity: item.quantity + confirmedAddQty }
+                        : item
+                );
+            }
+            return [...prev, { material: selectedMaterial, quantity: confirmedAddQty }];
+        });
+
+        setIsQtyDialogOpen(false);
+        setSelectedMaterial(null);
+        toast.success("Item added to current scan session.");
+    }, [selectedMaterial, quantity]);
+
+    const updateItemQuantity = useCallback((barcodeId: string, delta: number) => {
+        setScannedItems(prev => prev.map(item => {
+            if (item.material.barcodeId === barcodeId) {
+                const maxAvailable = item.material.quantityAvailable || 999;
+                const newQty = Math.max(1, Math.min(maxAvailable, item.quantity + delta));
+
+                if (delta > 0 && item.quantity >= maxAvailable) {
+                    toast.warning("Maximum available quantity reached.");
+                    return item;
+                }
+
+                return { ...item, quantity: newQty };
+            }
+            return item;
+        }));
+    }, []);
+
+    const removeItem = useCallback((barcodeId: string) => {
+        setScannedItems(prev => prev.filter(item => item.material.barcodeId !== barcodeId));
+    }, []);
+
+    const [showCompleteDialog, setShowCompleteDialog] = useState(false);
+    const [bannerName, setBannerName] = useState("");
+
+    const handleCompleteClick = useCallback(() => {
+        if (scannedItems.length === 0) {
+            toast.error("Scan at least one item first.");
+            return;
+        }
+        setBannerName("");
+        setShowCompleteDialog(true);
+    }, [scannedItems]);
+
+    const saveSession = useCallback(async () => {
+        if (!bannerName.trim()) {
+            toast.error("Please enter a Banner / Production Name.");
+            return;
+        }
+
+        setLoading(true);
+        try {
+            const payload = {
+                bannerName: bannerName.trim(),
+                items: scannedItems
+            };
+
+            const res = await propsService.createScanSession(payload);
+            if (res.success && res.data) {
+                setScannedSessionId(res.data.scannerCode);
+                setShowCompleteDialog(false);
+                toast.success(`Session saved with ID: ${res.data.scannerCode}`);
+            } else {
+                toast.error(res.message || "Failed to save session.");
+            }
+        } catch (err) {
+            console.error(err);
+            toast.error("An error occurred while saving the scan session.");
+        } finally {
+            setLoading(false);
+        }
+    }, [bannerName, scannedItems]);
+
+    const startNewSession = useCallback(() => {
+        setScannedItems([]);
+        setScannedSessionId(null);
+    }, []);
+
+    const handleCopyId = useCallback(() => {
+        if (scannedSessionId) {
+            navigator.clipboard.writeText(scannedSessionId);
+            setIsCopied(true);
+            toast.success("Scanner ID copied to clipboard!");
+            setTimeout(() => setIsCopied(false), 2000);
+        }
+    }, [scannedSessionId]);
+
+    return (
+        <div className="p-2 space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 w-full mx-auto">
+            {scannedSessionId ? (
+                <SessionSuccessCard
+                    scannedSessionId={scannedSessionId}
+                    isCopied={isCopied}
+                    onCopy={handleCopyId}
+                    onStartNew={startNewSession}
+                />
+            ) : (
+                <div className="grid md:grid-cols-12 gap-8">
+                    <div className="md:col-span-5 space-y-6">
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>Scan Item</CardTitle>
+                                <CardDescription>Use camera or manual entry</CardDescription>
+                            </CardHeader>
+                            <CardContent className="space-y-6">
+                                <Button
+                                    onClick={() => setShowScanner(!showScanner)}
+                                    variant={showScanner ? "secondary" : "default"}
+                                    className="w-full gap-2 h-12 text-lg"
+                                >
+                                    <QrCode className="h-5 w-5" />
+                                    {showScanner ? "Close Camera" : "Open Camera"}
+                                </Button>
+
+                                {showScanner && (
+                                    <div className="flex justify-center w-full animate-in zoom-in-95 duration-300">
+                                        <div className="w-full relative rounded-xl overflow-hidden border">
+                                            <PropScanner
+                                                onResult={handleScanResult}
+                                                onError={(err) => toast.error(`Scanner Error: ${err}`)}
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div className="relative">
+                                    <div className="absolute inset-0 flex items-center">
+                                        <span className="w-full border-t" />
+                                    </div>
+                                    <div className="relative flex justify-center text-xs uppercase">
+                                        <span className="bg-card px-2 text-muted-foreground">Or</span>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2 relative">
+                                    <div className="flex gap-2">
+                                        <div className="relative flex-1">
+                                            <Input
+                                                placeholder="Enter Prop ID/Barcode..."
+                                                value={manualBarcode}
+                                                onChange={e => setManualBarcode(e.target.value)}
+                                                onFocus={() => { if ((suggestions?.length || 0) > 0) setShowSuggestions(true); }}
+                                                className="h-12"
+                                            />
+                                            {showSuggestions && (suggestions?.length || 0) > 0 && (
+                                                <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-white border rounded-lg shadow-xl overflow-hidden max-h-60 overflow-y-auto">
+                                                    {(suggestions || []).map((item) => (
+                                                        <div
+                                                            key={item.id}
+                                                            className={`p-3 hover:bg-slate-100 cursor-pointer border-b last:border-0 ${Number(item.quantityAvailable) <= 0 ? 'opacity-50 grayscale' : ''}`}
+                                                            onClick={() => {
+                                                                if (Number(item.quantityAvailable) <= 0) {
+                                                                    toast.error("This item is out of stock!");
+                                                                    return;
+                                                                }
+                                                                handleScanResult(item.barcodeId);
+                                                                setShowSuggestions(false);
+                                                                setManualBarcode("");
+                                                            }}
+                                                        >
+                                                            <div className="flex justify-between items-center">
+                                                                <p className="font-bold text-sm">{item.name}</p>
+                                                                <Badge variant={Number(item.quantityAvailable) > 0 ? "secondary" : "destructive"} className="text-[10px]">
+                                                                    {Number(item.quantityAvailable)} available
+                                                                </Badge>
+                                                            </div>
+                                                            <p className="text-[10px] text-muted-foreground font-mono">{item.barcodeId}</p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <Button
+                                            onClick={() => {
+                                                const exact = suggestions.find(s => s.barcodeId.toUpperCase() === manualBarcode.toUpperCase());
+                                                if (exact) {
+                                                    handleScanResult(exact.barcodeId);
+                                                    setManualBarcode("");
+                                                } else {
+                                                    toast.error("Please enter a valid Prop ID or select from suggestions.");
+                                                }
+                                            }}
+                                            className="h-12"
+                                            disabled={loading || !manualBarcode}
+                                        >
+                                            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add"}
+                                        </Button>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground">Try dummy code: <b>PROP-1001</b></p>
+                                </div>
+                            </CardContent>
+                        </Card>
+                    </div>
+
+                    <div className="md:col-span-7">
+                        <Card className="h-full flex flex-col">
+                            <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
+                                <div>
+                                    <CardTitle>Current Scan Session</CardTitle>
+                                    <CardDescription>{scannedItems?.length || 0} items scanned</CardDescription>
+                                </div>
+                                {(scannedItems?.length || 0) > 0 && (
+                                    <Button onClick={handleCompleteClick} className="bg-green-600 hover:bg-green-700">
+                                        Complete Scanning
+                                    </Button>
+                                )}
+                            </CardHeader>
+                            <CardContent className="flex-1 p-0 overflow-y-auto max-h-[500px]">
+                                {(scannedItems?.length || 0) === 0 ? (
+                                    <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
+                                        <Package className="h-12 w-12 mb-4 opacity-20" />
+                                        <p>No items scanned yet.</p>
+                                    </div>
+                                ) : (
+                                    <div className="divide-y relative">
+                                        {(scannedItems || []).map(item => (
+                                            <div key={item.material.barcodeId} className="p-4 flex items-center justify-between hover:bg-muted/50 transition-colors">
+                                                <div className="flex-1">
+                                                    <p className="font-bold text-sm">{item.material.name}</p>
+                                                    <p className="text-xs font-mono text-muted-foreground">{item.material.barcodeId}</p>
+                                                </div>
+                                                <div className="flex items-center gap-4">
+                                                    <div className="flex items-center gap-2 bg-muted rounded-md border p-1">
+                                                        <Button variant="ghost" size="icon" className="h-6 w-6 rounded-sm" onClick={() => updateItemQuantity(item.material.barcodeId, -1)} disabled={item.quantity <= 1}>-</Button>
+                                                        <span className="text-sm font-bold w-6 text-center">{item.quantity}</span>
+                                                        <Button variant="ghost" size="icon" className="h-6 w-6 rounded-sm" onClick={() => updateItemQuantity(item.material.barcodeId, 1)} disabled={item.quantity >= (item.material.quantityAvailable || 0)}>+</Button>
+                                                    </div>
+                                                    <Button variant="destructive" size="icon" className="h-8 w-8" onClick={() => removeItem(item.material.barcodeId)}>
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </CardContent>
+                        </Card>
+                    </div>
+                </div>
+            )}
+
+            <QuantityModal
+                isOpen={isQtyDialogOpen}
+                onOpenChange={setIsQtyDialogOpen}
+                material={selectedMaterial}
+                quantity={quantity}
+                setQuantity={setQuantity}
+                onConfirm={confirmAddItem}
+                existingQty={scannedItems.find(i => i.material.barcodeId === selectedMaterial?.barcodeId)?.quantity || 0}
+            />
+
+            <CompleteSessionModal
+                isOpen={showCompleteDialog}
+                onOpenChange={setShowCompleteDialog}
+                bannerName={bannerName}
+                setBannerName={setBannerName}
+                activeBookings={activeBookings}
+                onSave={saveSession}
+                loading={loading}
+            />
+
+            <Dialog open={isNotFoundDialogOpen} onOpenChange={setIsNotFoundDialogOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="text-destructive flex items-center gap-2">
+                            <Plus className="h-5 w-5 rotate-45" />
+                            Item Not Found
+                        </DialogTitle>
+                        <DialogDescription className="pt-2 text-slate-700 font-medium">
+                            The prop with ID <b className="font-mono text-destructive bg-destructive/5 px-1.5 py-0.5 rounded border border-destructive/10">{failedBarcode}</b> was not found in the inventory.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="py-4 text-sm text-slate-500 space-y-2">
+                        <p>Potential reasons:</p>
+                        <ul className="list-disc pl-5 space-y-1">
+                            <li>The barcode was misread</li>
+                            <li>This item hasn't been added to the system yet</li>
+                            <li>The barcode belongs to another department</li>
+                        </ul>
+                    </div>
+                    <DialogFooter className="flex sm:justify-between gap-3">
+                        <Button variant="outline" onClick={() => setIsNotFoundDialogOpen(false)} className="flex-1">
+                            Cancel
+                        </Button>
+                        <Button
+                            onClick={() => {
+                                setIsNotFoundDialogOpen(false);
+                                setShowScanner(true);
+                            }}
+                            className="flex-1"
+                        >
+                            Retry Scanning
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+        </div>
+    );
+}
+
+"use client";
+
+import { useState, useRef, useEffect, useCallback } from "react";
+import Quagga from "@ericblade/quagga2";
+import { BrowserMultiFormatReader, Result, BarcodeFormat, DecodeHintType } from "@zxing/library";
+import { AlertCircle, Loader2, Camera } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+/**
+ * PropScanner — Hybrid Barcode Scanner
+ *
+ * Architecture (single camera stream):
+ *   Quagga2 owns the camera → after init, we grab its <video> element and
+ *   run Native BarcodeDetector on the same pixels (throttled to 1 detection
+ *   per 4 frames to avoid CPU/GPU saturation).
+ *   ZXing is launched only if Native BarcodeDetector is NOT available.
+ *   This ensures only ONE camera stream is ever opened.
+ */
+
+interface PropScannerProps {
+    onResult: (barcode: string) => void;
+    onError?: (error: string) => void;
+}
+
+export default function PropScanner({ onResult, onError }: PropScannerProps) {
+    const scannerContainerRef = useRef<HTMLDivElement>(null); // Quagga owns this
+    const codeReader = useRef<BrowserMultiFormatReader | null>(null);
+    const quaggaVideoRef = useRef<HTMLVideoElement | null>(null); // grabbed from Quagga after init
+
+    const [hasPermission, setHasPermission] = useState<boolean | null>(null);
+    const [errorMsg, setErrorMsg] = useState<string>("");
+    const [scanEngine, setScanEngine] = useState<string>("...");
+
+    const [torchSupported, setTorchSupported] = useState(false);
+    const [zoomSupported, setZoomSupported] = useState(false);
+    const [isTorchOn, setIsTorchOn] = useState(false);
+    const [currentZoom, setCurrentZoom] = useState(1);
+    const [zoomRange, setZoomRange] = useState({ min: 1, max: 1 });
+    const [focusRing, setFocusRing] = useState<{ x: number; y: number; show: boolean }>({ x: 0, y: 0, show: false });
+
+    const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+    const lastResultRef = useRef<string | null>(null);
+    const lastResultTimeRef = useRef<number>(0);
+    const quaggaRunning = useRef(false);
+    const zxingRunning = useRef(false);
+    const nativeLoopId = useRef<number | null>(null);
+    const nativeFrameCount = useRef(0);
+    const focusIntervalRef = useRef<NodeJS.Timeout | null>(null);
+
+    // Debounce — same code within 2 s is ignored
+    const handleDetected = useCallback((code: string, engine: string) => {
+        const now = Date.now();
+        if (code === lastResultRef.current && now - lastResultTimeRef.current < 2000) return;
+        lastResultRef.current = code;
+        lastResultTimeRef.current = now;
+        console.log(`[${engine}] Detected:`, code);
+        window.navigator?.vibrate?.(200);
+        onResult(code);
+    }, [onResult]);
+
+    useEffect(() => {
+        let isComponentMounted = true;
+
+        // ── Camera constraint helper ──────────────────────────────
+        const applyAdvancedConstraints = async (track: MediaStreamTrack) => {
+            const caps = track.getCapabilities() as any;
+            const opts: any = {};
+            if (caps.focusMode?.includes("continuous")) opts.focusMode = "continuous";
+            if (caps.torch) setTorchSupported(true);
+            if (caps.zoom) {
+                const { min = 1, max = 1 } = caps.zoom;
+                setZoomSupported(true);
+                setZoomRange({ min, max });
+                const initZoom = Math.min(2, max);
+                opts.zoom = initZoom;
+                setCurrentZoom(initZoom);
+            }
+            if (Object.keys(opts).length > 0) {
+                try { await track.applyConstraints({ advanced: [opts] } as any); } catch { /* silent */ }
+            }
+
+            // Refocus heartbeat
+            focusIntervalRef.current = setInterval(async () => {
+                if (!videoTrackRef.current) return;
+                try {
+                    const c = videoTrackRef.current.getCapabilities() as any;
+                    if (c.focusMode?.includes("continuous")) {
+                        await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] } as any);
+                        setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] } as any), 100);
+                    }
+                } catch { /* silent */ }
+            }, 5000);
+        };
+
+        // ── Native BarcodeDetector loop ───────────────────────────
+        const startNativeLoop = async (videoEl: HTMLVideoElement) => {
+            let detector: any = null;
+            if (!("BarcodeDetector" in window)) {
+                try { // @ts-ignore
+                    await import("barcode-detector/polyfill"); } catch { /* silent */ }
+            }
+            if ("BarcodeDetector" in window) {
+                try {
+                    // @ts-ignore
+                    const formats = await window.BarcodeDetector.getSupportedFormats();
+                    if (formats.includes("code_128")) {
+                        // @ts-ignore
+                        detector = new window.BarcodeDetector({ formats: ["code_128","qr_code","ean_13","ean_8","code_39","upc_a"] });
+                    }
+                } catch { /* silent */ }
+            }
+            if (!detector) return false;
+
+            const loop = async () => {
+                if (!isComponentMounted) return;
+                // Throttle: run detection every 4 frames to reduce CPU load
+                if (++nativeFrameCount.current % 4 === 0 && videoEl.readyState === videoEl.HAVE_ENOUGH_DATA) {
+                    try {
+                        const codes = await detector.detect(videoEl);
+                        if (codes.length > 0) handleDetected(codes[0].rawValue, "Native");
+                    } catch { /* silent */ }
+                }
+                nativeLoopId.current = requestAnimationFrame(loop);
+            };
+            nativeLoopId.current = requestAnimationFrame(loop);
+            return true;
+        };
+
+        // ── ZXing (fallback if no native detector) ────────────────
+        const startZXing = (videoEl: HTMLVideoElement) => {
+            if (zxingRunning.current) return;
+            const hints = new Map();
+            hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+                BarcodeFormat.CODE_128, BarcodeFormat.QR_CODE,
+                BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.CODE_39,
+            ]);
+            hints.set(DecodeHintType.TRY_HARDER, true);
+            codeReader.current = new BrowserMultiFormatReader(hints);
+            zxingRunning.current = true;
+            codeReader.current.decodeFromVideoDevice(null, videoEl, (result: Result | null) => {
+                if (result && isComponentMounted) handleDetected(result.getText(), "ZXing");
+            });
+        };
+
+        // ── Main init ─────────────────────────────────────────────
+        const startScanner = async () => {
+            if (!navigator.mediaDevices?.getUserMedia) {
+                setHasPermission(false);
+                setErrorMsg("Camera API not supported (requires HTTPS).");
+                return;
+            }
+
+            // One-tick delay (Quagga recommendation)
+            await new Promise(r => setTimeout(r, 1));
+            if (!isComponentMounted) return;
+
+            // Quagga owns the camera stream
+            await new Promise<void>((resolve) => {
+                Quagga.init({
+                    inputStream: {
+                        type: "LiveStream",
+                        target: scannerContainerRef.current!,
+                        willReadFrequently: true,
+                        constraints: {
+                            width: 800,
+                            height: 600,
+                            facingMode: "environment",
+                        },
+                    },
+                    locator: { patchSize: "medium", halfSample: true },
+                    decoder: { readers: ["code_128_reader"] },
+                    locate: true,
+                }, (err) => {
+                    if (err) {
+                        console.error("Quagga init error:", err);
+                        setHasPermission(false);
+                        setErrorMsg(err.message ?? "Camera access denied.");
+                        if (onError) onError(err.message ?? "Camera error");
+                        resolve();
+                        return;
+                    }
+
+                    Quagga.start();
+                    quaggaRunning.current = true;
+                    setHasPermission(true);
+
+                    // Quagga Code 128 detection
+                    Quagga.onDetected((result: any) => {
+                        if (result?.codeResult?.code) handleDetected(result.codeResult.code, "Quagga2");
+                    });
+
+                    // Grab Quagga's video element and active track
+                    setTimeout(async () => {
+                        if (!isComponentMounted) return;
+
+                        try {
+                            const track = Quagga.CameraAccess.getActiveTrack();
+                            if (track) {
+                                videoTrackRef.current = track;
+                                await applyAdvancedConstraints(track);
+                            }
+
+                            // Find the <video> element Quagga injected into our container
+                            const videoEl = scannerContainerRef.current?.querySelector("video") as HTMLVideoElement | null;
+                            if (videoEl) {
+                                quaggaVideoRef.current = videoEl;
+
+                                // Try Native BarcodeDetector first (GPU-accelerated, low overhead)
+                                const hasNative = await startNativeLoop(videoEl);
+
+                                if (hasNative) {
+                                    setScanEngine("Native + Quagga2");
+                                } else {
+                                    // Fall back to ZXing for broader format support
+                                    startZXing(videoEl);
+                                    setScanEngine("Quagga2 + ZXing");
+                                }
+                            } else {
+                                setScanEngine("Quagga2");
+                            }
+                        } catch (e) {
+                            console.warn("Post-init setup error:", e);
+                            setScanEngine("Quagga2");
+                        }
+                    }, 600);
+
+                    resolve();
+                });
+            });
+        };
+
+        startScanner();
+
+        return () => {
+            isComponentMounted = false;
+            if (focusIntervalRef.current) clearInterval(focusIntervalRef.current);
+            if (nativeLoopId.current) cancelAnimationFrame(nativeLoopId.current);
+            if (codeReader.current) { try { codeReader.current.reset(); } catch { /* silent */ } }
+            if (quaggaRunning.current) {
+                try { Quagga.stop(); } catch { /* silent */ }
+                quaggaRunning.current = false;
+            }
+            videoTrackRef.current = null;
+        };
+    }, [onError, onResult, handleDetected]);
+
+    // ── Camera Controls ───────────────────────────────────────────
+    const toggleTorch = useCallback(async () => {
+        if (!videoTrackRef.current || !torchSupported) return;
+        const next = !isTorchOn;
+        try {
+            await videoTrackRef.current.applyConstraints({ advanced: [{ torch: next }] } as any);
+            setIsTorchOn(next);
+        } catch { /* silent */ }
+    }, [isTorchOn, torchSupported]);
+
+    const handleZoom = useCallback(async (delta: number) => {
+        if (!videoTrackRef.current || !zoomSupported) return;
+        const next = Math.min(zoomRange.max, Math.max(zoomRange.min, currentZoom + delta));
+        try {
+            await videoTrackRef.current.applyConstraints({ advanced: [{ zoom: next }] } as any);
+            setCurrentZoom(next);
+        } catch { /* silent */ }
+    }, [currentZoom, zoomRange, zoomSupported]);
+
+    const triggerFocus = useCallback(async (e?: React.MouseEvent | React.TouchEvent) => {
+        if (!videoTrackRef.current) return;
+
+        if (e) {
+            const rect = quaggaVideoRef.current?.getBoundingClientRect() ?? scannerContainerRef.current?.getBoundingClientRect();
+            if (rect) {
+                let x = 0, y = 0;
+                if ("clientX" in e) { x = e.clientX - rect.left; y = e.clientY - rect.top; }
+                else if ("touches" in e && e.touches.length > 0) {
+                    x = e.touches[0].clientX - rect.left;
+                    y = e.touches[0].clientY - rect.top;
+                }
+                if (x > 0 && y > 0) {
+                    setFocusRing({ x, y, show: true });
+                    setTimeout(() => setFocusRing(p => ({ ...p, show: false })), 800);
+                }
+            }
+        }
+
+        try {
+            const caps = videoTrackRef.current.getCapabilities() as any;
+            if (caps.focusMode?.includes("continuous")) {
+                await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] } as any);
+                setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] } as any), 100);
+            }
+        } catch { /* silent */ }
+    }, []);
+
+    // ── Render ────────────────────────────────────────────────────
+    if (hasPermission === false) {
+        return (
+            <div className="flex flex-col items-center justify-center p-8 bg-destructive/10 rounded-2xl gap-4 text-center">
+                <AlertCircle className="h-12 w-12 text-destructive" />
+                <div className="space-y-1">
+                    <h3 className="font-black uppercase text-sm">Scanner Error</h3>
+                    <p className="text-xs text-muted-foreground">{errorMsg}</p>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className="relative w-full aspect-square max-w-[400px] mx-auto overflow-hidden rounded-2xl bg-black shadow-2xl border-2 border-primary/20">
+            {hasPermission === null && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-900 text-white gap-3">
+                    <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                    <p className="text-[10px] font-black uppercase tracking-widest animate-pulse">Initializing Camera...</p>
+                </div>
+            )}
+
+            {/* 
+              Quagga owns this container and injects its <video> here.
+              We style it to fill the parent and be clickable for focus.
+              The canvas (debug overlay) is hidden to avoid extra renders.
+            */}
+            <div
+                ref={scannerContainerRef}
+                className="absolute inset-0 cursor-pointer [&_video]:w-full [&_video]:h-full [&_video]:object-cover [&_canvas]:hidden"
+                onClick={(e) => triggerFocus(e)}
+                onTouchEnd={(e) => triggerFocus(e)}
+            />
+
+            {/* Focus ring */}
+            {focusRing.show && (
+                <div
+                    className="absolute pointer-events-none z-30"
+                    style={{ left: focusRing.x, top: focusRing.y, transform: "translate(-50%, -50%)" }}
+                >
+                    <div className="w-16 h-16 border-2 border-primary rounded-full animate-ping opacity-50" />
+                    <div className="absolute inset-0 w-16 h-16 border border-primary/30 rounded-full scale-110" />
+                </div>
+            )}
+
+            {/* Scan overlay corners + sweep line */}
+            <div className="absolute inset-0 pointer-events-none border border-black/40">
+                <div className="w-full h-full border-2 border-primary/50 relative">
+                    <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-primary rounded-tl-sm" />
+                    <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-primary rounded-tr-sm" />
+                    <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-primary rounded-bl-sm" />
+                    <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-primary rounded-br-sm" />
+                    <div className="absolute left-0 right-0 h-[2px] bg-primary/60 shadow-xl shadow-primary/60 animate-scan-loop" />
+                </div>
+            </div>
+
+            {/* Torch */}
+            <div className="absolute bottom-3 left-2 flex flex-col gap-3 z-20">
+                {torchSupported && (
+                    <button
+                        onClick={toggleTorch}
+                        className={cn(
+                            "p-3 rounded-full backdrop-blur-md transition-all shadow-lg active:scale-95",
+                            isTorchOn ? "bg-primary text-white" : "bg-black/60 text-white hover:bg-black/80"
+                        )}
+                    >
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+                        </svg>
+                    </button>
+                )}
+            </div>
+
+            {/* Zoom */}
+            {zoomSupported && (
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 z-20">
+                    <button onClick={() => handleZoom(-1)} disabled={currentZoom <= zoomRange.min} className="text-white hover:text-primary transition-colors">
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" />
+                        </svg>
+                    </button>
+                    <span className="text-white text-xs font-bold w-8 text-center">{currentZoom.toFixed(1)}x</span>
+                    <button onClick={() => handleZoom(1)} disabled={currentZoom >= zoomRange.max} className="text-white hover:text-primary transition-colors">
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                        </svg>
+                    </button>
+                </div>
+            )}
+
+            {/* Header + engine badge */}
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 flex items-center justify-between z-20">
+                <div className="bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-full flex items-center gap-2">
+                    <Camera className="h-3 w-3 text-primary" />
+                    <span className="text-[9px] font-black uppercase text-white tracking-widest">Active Scan</span>
+                </div>
+
+            </div>
+        </div>
+    );
+}
