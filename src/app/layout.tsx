@@ -50,7 +50,7 @@ export const metadata: Metadata = {
     canonical: "https://mobile-web-scanner.vercel.app",
   },
   verification: {
-    google: "OZzlfWHDhjXtcnFQwfJ2qoW5vDnf3jPZ7Uw8HGTowOk",
+    google: "78ZqN4FfGLxnp8Opq-U0szIVh0Ep7oBxNJWskJYu7-Y",
     yandex: "yandex-verification-placeholder",
     me: "mohan-kumar-indala",
   },
