@@ -3,8 +3,9 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import Quagga from "@ericblade/quagga2";
 import { BrowserMultiFormatReader, Result, BarcodeFormat, DecodeHintType } from "@zxing/library";
-import { AlertCircle, Loader2, Camera } from "lucide-react";
+import { Zap, Loader2, Smartphone } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "./ui/button";
 
 /**
  * PropScanner — Hybrid Barcode Scanner
@@ -28,7 +29,6 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
     const quaggaVideoRef = useRef<HTMLVideoElement | null>(null); // grabbed from Quagga after init
 
     const [hasPermission, setHasPermission] = useState<boolean | null>(null);
-    const [errorMsg, setErrorMsg] = useState<string>("");
     const [scanEngine, setScanEngine] = useState<string>("...");
     const [initStatus, setInitStatus] = useState<string>("Checking environment...");
 
@@ -64,8 +64,8 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
 
         // ── Camera constraint helper ──────────────────────────────
         const applyAdvancedConstraints = async (track: MediaStreamTrack) => {
-            const caps = track.getCapabilities() as any;
-            const opts: any = {};
+            const caps = track.getCapabilities() as MediaTrackCapabilities & { focusMode?: string[]; torch?: boolean; zoom?: { min: number; max: number } };
+            const opts: Record<string, unknown> = {};
             if (caps.focusMode?.includes("continuous")) opts.focusMode = "continuous";
             if (caps.torch) setTorchSupported(true);
             if (caps.zoom) {
@@ -77,17 +77,19 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
                 setCurrentZoom(initZoom);
             }
             if (Object.keys(opts).length > 0) {
-                try { await track.applyConstraints({ advanced: [opts] } as any); } catch { /* silent */ }
+                try { await track.applyConstraints({ advanced: [opts] }); } catch { /* silent */ }
             }
 
             // Refocus heartbeat
             focusIntervalRef.current = setInterval(async () => {
                 if (!videoTrackRef.current) return;
                 try {
-                    const c = videoTrackRef.current.getCapabilities() as any;
+                    const c = videoTrackRef.current.getCapabilities() as MediaTrackCapabilities & { focusMode?: string[] };
                     if (c.focusMode?.includes("continuous")) {
-                        await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] } as any);
-                        setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] } as any), 100);
+                        // @ts-expect-error: Experimental focusMode attribute
+                        await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] });
+                        // @ts-expect-error: Experimental focusMode attribute
+                        setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] }), 100);
                     }
                 } catch { /* silent */ }
             }, 5000);
@@ -95,19 +97,22 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
 
         // ── Native BarcodeDetector loop ───────────────────────────
         const startNativeLoop = async (videoEl: HTMLVideoElement) => {
-            let detector: any = null;
+            let detector: BarcodeDetector | null = null;
             if (!("BarcodeDetector" in window)) {
-                try { // @ts-ignore
+                try { 
                     await import("barcode-detector/polyfill"); } catch { /* silent */ }
             }
             if ("BarcodeDetector" in window) {
                 try {
-                    // @ts-ignore
                     const formats = await window.BarcodeDetector.getSupportedFormats();
-                    if (formats.includes("code_128")) {
-                        // @ts-ignore
-                        detector = new window.BarcodeDetector({ formats: ["code_128","qr_code","ean_13","ean_8","code_39","upc_a"] });
-                    }
+                    // Native support for a wide range of formats
+                    detector = new window.BarcodeDetector({ 
+                        formats: formats.filter(f => [
+                            "code_128", "qr_code", "ean_13", "ean_8", "code_39", 
+                            "upc_a", "upc_e", "code_93", "codabar", "data_matrix", 
+                            "aztec", "pdf417", "itf"
+                        ].includes(f)) 
+                    });
                 } catch { /* silent */ }
             }
             if (!detector) return false;
@@ -134,6 +139,9 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
             hints.set(DecodeHintType.POSSIBLE_FORMATS, [
                 BarcodeFormat.CODE_128, BarcodeFormat.QR_CODE,
                 BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.CODE_39,
+                BarcodeFormat.CODE_93, BarcodeFormat.CODABAR, BarcodeFormat.UPC_A,
+                BarcodeFormat.UPC_E, BarcodeFormat.DATA_MATRIX, BarcodeFormat.AZTEC,
+                BarcodeFormat.PDF_417, BarcodeFormat.ITF, BarcodeFormat.RSS_14
             ]);
             hints.set(DecodeHintType.TRY_HARDER, true);
             codeReader.current = new BrowserMultiFormatReader(hints);
@@ -150,7 +158,6 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
             if (!navigator.mediaDevices?.getUserMedia) {
                 console.error("[PropScanner] MediaDevices API not found");
                 setHasPermission(false);
-                setErrorMsg("Camera API not supported (requires HTTPS).");
                 return;
             }
 
@@ -175,13 +182,24 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
                         },
                     },
                     locator: { patchSize: "medium", halfSample: true },
-                    decoder: { readers: ["code_128_reader", "ean_reader", "ean_8_reader", "code_39_reader"] },
+                    decoder: { 
+                        readers: [
+                            "code_128_reader", 
+                            "ean_reader", 
+                            "ean_8_reader", 
+                            "code_39_reader",
+                            "code_93_reader",
+                            "codabar_reader",
+                            "upc_reader",
+                            "upc_e_reader",
+                            "i2of5_reader"
+                        ] 
+                    },
                     locate: true,
                 }, (err) => {
                     if (err) {
                         console.error("[PropScanner] Quagga init error:", err);
                         setHasPermission(false);
-                        setErrorMsg(`Camera error: ${err.name || "Unknown"} - ${err.message || "No message"}`);
                         if (onError) onError(err.message ?? "Camera error");
                         resolve();
                         return;
@@ -194,7 +212,7 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
                     setInitStatus("Active");
 
                     // Quagga Code 128 detection
-                    Quagga.onDetected((result: any) => {
+                    Quagga.onDetected((result) => {
                         if (result?.codeResult?.code) handleDetected(result.codeResult.code, "Quagga2");
                     });
 
@@ -258,7 +276,8 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
         if (!videoTrackRef.current || !torchSupported) return;
         const next = !isTorchOn;
         try {
-            await videoTrackRef.current.applyConstraints({ advanced: [{ torch: next }] } as any);
+            // @ts-expect-error: Experimental torch attribute
+            await videoTrackRef.current.applyConstraints({ advanced: [{ torch: next }] });
             setIsTorchOn(next);
         } catch { /* silent */ }
     }, [isTorchOn, torchSupported]);
@@ -267,7 +286,8 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
         if (!videoTrackRef.current || !zoomSupported) return;
         const next = Math.min(zoomRange.max, Math.max(zoomRange.min, currentZoom + delta));
         try {
-            await videoTrackRef.current.applyConstraints({ advanced: [{ zoom: next }] } as any);
+            // @ts-expect-error: Experimental zoom attribute
+            await videoTrackRef.current.applyConstraints({ advanced: [{ zoom: next }] });
             setCurrentZoom(next);
         } catch { /* silent */ }
     }, [currentZoom, zoomRange, zoomSupported]);
@@ -292,10 +312,12 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
         }
 
         try {
-            const caps = videoTrackRef.current.getCapabilities() as any;
-            if (caps.focusMode?.includes("continuous")) {
-                await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] } as any);
-                setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] } as any), 100);
+            const caps = videoTrackRef.current.getCapabilities() as MediaTrackCapabilities & { focusMode?: string[] };
+            if (caps?.focusMode?.includes("manual")) {
+                // @ts-expect-error: Experimental focusMode attribute
+                await videoTrackRef.current.applyConstraints({ advanced: [{ focusMode: "manual" }] });
+                // @ts-expect-error: Experimental focusMode attribute
+                setTimeout(() => videoTrackRef.current?.applyConstraints({ advanced: [{ focusMode: "continuous" }] }), 100);
             }
         } catch { /* silent */ }
     }, []);
@@ -303,36 +325,48 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
     // ── Render ────────────────────────────────────────────────────
     if (hasPermission === false) {
         return (
-            <div className="flex flex-col items-center justify-center p-8 bg-destructive/10 rounded-2xl gap-4 text-center">
-                <AlertCircle className="h-12 w-12 text-destructive" />
-                <div className="space-y-1">
-                    <h3 className="font-black uppercase text-sm">Scanner Error</h3>
-                    <p className="text-xs text-muted-foreground">{errorMsg}</p>
+            <div className="relative w-full aspect-square max-w-[400px] mx-auto overflow-hidden rounded-[2.5rem] bg-background/90 backdrop-blur-xl flex flex-col items-center justify-center p-8 text-center gap-6 border border-white/10">
+                <div className="p-6 bg-destructive/10 rounded-full border border-destructive/20 relative">
+                    <Smartphone className="h-10 w-10 text-destructive" />
+                    <div className="absolute inset-0 blur-xl bg-destructive/20 animate-pulse" />
                 </div>
+                <div className="space-y-2">
+                    <h3 className="text-xl font-black uppercase tracking-tight text-destructive">Scanner Restricted</h3>
+                    <p className="text-xs font-bold text-foreground/40 leading-relaxed uppercase tracking-widest">
+                        Camera access was denied. Please update browser permissions to engage scanning.
+                    </p>
+                </div>
+                <Button 
+                    onClick={() => window.location.reload()}
+                    className="glass border-primary/20 hover:bg-primary/20 text-xs font-black uppercase tracking-[0.2em] px-8"
+                >
+                    Retry Handshake
+                </Button>
             </div>
         );
     }
 
     return (
-        <div className="relative w-full aspect-square max-w-[400px] mx-auto overflow-hidden rounded-2xl bg-black shadow-2xl border-2 border-primary/20">
+        <div className="relative w-full aspect-square max-w-[400px] mx-auto overflow-hidden rounded-[2.5rem] bg-background shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-white/10 group">
+            {/* Ambient Background Glow */}
+            <div className="absolute inset-0 bg-gradient-to-tr from-primary/10 via-transparent to-accent/10 pointer-events-none" />
+
             {hasPermission === null && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-900 text-white gap-3">
-                    <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                    <div className="text-center">
-                        <p className="text-[10px] font-black uppercase tracking-widest animate-pulse">Initializing Camera...</p>
-                        <p className="text-[8px] font-bold uppercase text-slate-500 tracking-tighter mt-1">{initStatus}</p>
+                <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-background/90 backdrop-blur-xl text-foreground gap-4">
+                    <div className="relative">
+                        <Loader2 className="h-10 w-10 animate-spin text-primary" />
+                    </div>
+                    <div className="text-center space-y-1">
+                        <p className="text-xs font-bold uppercase tracking-[0.2em] text-slate-900">Initializing Engine</p>
+                        <p className="text-[10px] font-semibold uppercase text-slate-400 tracking-wider transition-all">{initStatus}</p>
                     </div>
                 </div>
             )}
 
-            {/* 
-              Quagga owns this container and injects its <video> here.
-              We style it to fill the parent and be clickable for focus.
-              The canvas (debug overlay) is hidden to avoid extra renders.
-            */}
+            {/* Quagga Video Container */}
             <div
                 ref={scannerContainerRef}
-                className="absolute inset-0 cursor-pointer [&_video]:w-full [&_video]:h-full [&_video]:object-cover [&_canvas]:hidden"
+                className="absolute inset-0 cursor-crosshair [&_video]:w-full [&_video]:h-full [&_video]:object-cover [&_canvas]:hidden"
                 onClick={(e) => triggerFocus(e)}
                 onTouchEnd={(e) => triggerFocus(e)}
             />
@@ -340,83 +374,84 @@ export default function PropScanner({ onResult, onError }: PropScannerProps) {
             {/* Focus ring */}
             {focusRing.show && (
                 <div
-                    className="absolute pointer-events-none z-30 transition-all duration-300"
-                    style={{ 
-                        left: `${focusRing.x}px`, 
-                        top: `${focusRing.y}px`, 
-                        transform: "translate(-50%, -50%)" 
+                    ref={(el) => {
+                        if (el) {
+                            el.style.left = `${focusRing.x}px`;
+                            el.style.top = `${focusRing.y}px`;
+                        }
                     }}
+                    className="absolute pointer-events-none z-50 transition-all duration-300 -translate-x-1/2 -translate-y-1/2"
                 >
-                    <div className="w-16 h-16 border-2 border-primary rounded-full animate-ping opacity-50" />
-                    <div className="absolute inset-0 w-16 h-16 border border-primary/30 rounded-full scale-110" />
+                    <div className="w-16 h-16 border border-primary/50 rounded-full animate-ping opacity-50" />
+                    <div className="absolute inset-0 w-16 h-16 border border-primary/20 rounded-full scale-110" />
                 </div>
             )}
 
-            {/* Scan overlay corners + sweep line */}
-            <div className="absolute inset-0 pointer-events-none border border-black/40">
-                <div className="w-full h-full border-2 border-primary/50 relative">
-                    <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-primary rounded-tl-sm" />
-                    <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-primary rounded-tr-sm" />
-                    <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-primary rounded-bl-sm" />
-                    <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-primary rounded-br-sm" />
-                    <div className="absolute left-0 right-0 h-[2px] bg-primary/60 shadow-xl shadow-primary/60 animate-scan-loop" />
+            {/* High-Tech Reticle & Sweep Line */}
+            <div className="absolute inset-0 pointer-events-none p-8">
+                <div className="w-full h-full relative">
+                    {/* Corners */}
+                    <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-white/80 rounded-tl-lg" />
+                    <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-white/80 rounded-tr-lg" />
+                    <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-white/80 rounded-bl-lg" />
+                    <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-white/80 rounded-br-lg" />
+                    
+                    {/* Scanning Laser */}
+                    <div className="absolute left-0 right-0 h-[1.5px] bg-indigo-500/80 shadow-[0_0_8px_rgba(79,70,229,0.5)] animate-scan-loop z-10" />
+                    
+                    {/* Viewfinder dimming */}
+                    <div className="absolute -inset-8 border-[60px] border-black/30 backdrop-blur-[1px]" />
                 </div>
             </div>
 
-            {/* Torch */}
-            <div className="absolute bottom-3 left-2 flex flex-col gap-3 z-20">
+            {/* Controls Overlay */}
+            <div className="absolute bottom-6 inset-x-6 flex items-center justify-between z-30">
+                {/* Torch Toggle */}
                 {torchSupported && (
-                    <button
+                    <Button
                         onClick={toggleTorch}
-                        title={isTorchOn ? "Turn off flashlight" : "Turn on flashlight"}
-                        aria-label={isTorchOn ? "Turn off flashlight" : "Turn on flashlight"}
                         className={cn(
-                            "p-3 rounded-full backdrop-blur-md transition-all shadow-lg active:scale-95",
-                            isTorchOn ? "bg-primary text-white" : "bg-black/60 text-white hover:bg-black/80"
+                            "p-3 rounded-xl bg-white/10 backdrop-blur-md transition-all active:scale-90 border border-white/10 group hover:bg-white/20",
+                            isTorchOn ? "bg-white/30 text-white border-white/40" : "text-white"
                         )}
                     >
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                                d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                        </svg>
-                    </button>
+                        <Zap className={cn("w-5 h-5", isTorchOn && "fill-current")} />
+                    </Button>
+                )}
+
+                {/* Zoom Controls */}
+                {zoomSupported && (
+                    <div className="flex items-center glass px-2 py-1.5 rounded-2xl border border-white/10">
+                        <Button 
+                            onClick={() => handleZoom(-0.5)} 
+                            disabled={currentZoom <= zoomRange.min}
+                            className="p-2 text-white hover:text-primary transition-colors disabled:opacity-20"
+                        >
+                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M20 12H4" />
+                            </svg>
+                        </Button>
+                        <span className="text-primary text-xs font-black min-w-[40px] text-center tracking-tighter">
+                            {currentZoom.toFixed(1)}X
+                        </span>
+                        <Button 
+                            onClick={() => handleZoom(0.5)} 
+                            disabled={currentZoom >= zoomRange.max}
+                            className="p-2 text-white hover:text-primary transition-colors disabled:opacity-20"
+                        >
+                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 4v16m8-8H4" />
+                            </svg>
+                        </Button>
+                    </div>
                 )}
             </div>
 
-            {/* Zoom */}
-            {zoomSupported && (
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 z-20">
-                    <button 
-                        onClick={() => handleZoom(-1)} 
-                        disabled={currentZoom <= zoomRange.min} 
-                        title="Zoom out"
-                        aria-label="Zoom out"
-                        className="text-white hover:text-primary transition-colors disabled:opacity-30"
-                    >
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" />
-                        </svg>
-                    </button>
-                    <span className="text-white text-xs font-bold w-8 text-center">{currentZoom.toFixed(1)}x</span>
-                    <button 
-                        onClick={() => handleZoom(1)} 
-                        disabled={currentZoom >= zoomRange.max} 
-                        title="Zoom in"
-                        aria-label="Zoom in"
-                        className="text-white hover:text-primary transition-colors disabled:opacity-30"
-                    >
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                        </svg>
-                    </button>
-                </div>
-            )}
-
-            {/* Header + engine badge */}
-            <div className="absolute top-2 left-1/2 -translate-x-1/2 flex items-center justify-between z-20">
-                <div className="bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-full flex items-center gap-2">
-                    <Camera className="h-3 w-3 text-primary" />
-                    <span className="text-[9px] font-black uppercase text-white tracking-widest">Active Scan</span>
+            {/* Engine Badge */}
+            <div className="absolute top-6 right-6 z-30">
+                <div className="bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-lg flex items-center gap-2 border border-white/10">
+                    <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                    <span className="text-[10px] font-bold uppercase text-white tracking-widest">{scanEngine}</span>
                 </div>
             </div>
         </div>

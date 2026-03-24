@@ -1,0 +1,16 @@
+{
+  "name": "Web Scanner",
+  "short_name": "WebScanner",
+  "description": "Professional browser-native barcode and QR scanning tool.",
+  "start_url": "/scanner",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
