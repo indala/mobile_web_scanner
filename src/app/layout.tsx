@@ -13,6 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://mobile-web-scanner.vercel.app"),
   title: "Web Scanner | Professional Browser-Native Barcode Tool",
   description: "High-performance, private, and universal barcode scanning directly in your browser. Supports 13+ industrial and matrix formats.",
   keywords: ["barcode scanner", "qr code scanner", "web scanner", "browser scanner", "quagga2", "zxing", "barcode detector api"],
