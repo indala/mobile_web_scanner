@@ -193,7 +193,7 @@ export default function ScannerHub() {
                             <PropScanner onResult={handleResult} />
                         ) : (
                             <div className="absolute inset-0 flex flex-col items-center justify-center text-white bg-slate-950 space-y-10 p-12 text-center overflow-hidden">
-                                <div className="absolute inset-0 opacity-10 bg-[radial-gradient(circle_at_center,rgba(79,70,229,0.4),transparent)] animate-pulse" />
+                                <div className="absolute inset-0 pointer-events-none opacity-10 bg-[radial-gradient(circle_at_center,rgba(79,70,229,0.4),transparent)] animate-pulse" />
                                 <div className="space-y-6 relative z-10">
                                     <div className="w-24 h-24 bg-white/5 rounded-[2rem] flex items-center justify-center mx-auto border border-white/10 backdrop-blur-md">
                                         <Search className="h-10 w-10 text-indigo-400" />
@@ -206,7 +206,7 @@ export default function ScannerHub() {
                                 <Button 
                                     onClick={() => setIsScanning(true)} 
                                     size="lg" 
-                                    className="rounded-2xl h-16 px-12 bg-indigo-600 hover:bg-indigo-500 font-bold text-lg shadow-2xl shadow-indigo-600/30 group transition-all hover:scale-105 active:scale-95"
+                                    className="relative z-10 rounded-2xl h-16 px-12 bg-indigo-600 hover:bg-indigo-500 font-bold text-lg shadow-2xl shadow-indigo-600/30 group transition-all hover:scale-105 active:scale-95"
                                 >
                                     <Play className="mr-3 h-6 w-6 fill-current" /> 
                                     Open Scanner
