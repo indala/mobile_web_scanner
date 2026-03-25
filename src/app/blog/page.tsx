@@ -1,4 +1,5 @@
 import React from "react";
+import { Metadata } from "next";
 import { Card, CardContent } from "@/components/ui/card";
 import { 
     Clock, 
@@ -14,6 +15,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+
+export const metadata: Metadata = {
+    title: "Technical Insights | Browser-Native Vision Blog",
+    description: "Deep dives into the evolution of Web Scanner, WASM performance, and the future of browser-native computer vision.",
+};
 
 export default function BlogPage() {
     return (

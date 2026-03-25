@@ -46,9 +46,7 @@ export const metadata: Metadata = {
     shortcut: "/favicon-16x16.png",
     apple: "/apple-touch-icon.png",
   },
-  alternates: {
-    canonical: "https://mobile-web-scanner.vercel.app",
-  },
+
   verification: {
     google: "78ZqN4FfGLxnp8Opq-U0szIVh0Ep7oBxNJWskJYu7-Y",
     yandex: "yandex-verification-placeholder",

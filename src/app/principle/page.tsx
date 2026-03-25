@@ -1,4 +1,5 @@
 import React from "react";
+import { Metadata } from "next";
 import { Card, CardContent } from "@/components/ui/card";
 import { 
     Cpu, 
@@ -11,6 +12,11 @@ import {
     Activity,
     CheckCircle2
 } from "lucide-react";
+
+export const metadata: Metadata = {
+    title: "How It Works | Triple-Engine Detection Logic",
+    description: "An inside look at the technical architecture of Web Scanner: Native Barcode API, Quagga2, and ZXing integration.",
+};
 
 export default function PrinciplePage() {
     return (

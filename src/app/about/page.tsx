@@ -1,3 +1,4 @@
+import { Metadata } from "next";
 import { Card, CardContent } from "@/components/ui/card";
 import { 
     Mail, 
@@ -13,6 +14,11 @@ import {
 } from "lucide-react";
 import { FaGithub, FaLinkedin, FaTwitter } from "react-icons/fa";
 import { Button } from "@/components/ui/button";
+
+export const metadata: Metadata = {
+    title: "About MySelf",
+    description: "Learn about the architect behind Web Scanner. I specialize in high-performance browser utilities and real-time machine vision.",
+};
 
 export default function AboutPage() {
     return (
