@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import PropScanner from "@/components/PropScanner";
 import { Card, CardContent } from "@/components/ui/card";
 import { 
@@ -61,7 +61,7 @@ export default function ScannerHub() {
     const [isScanning, setIsScanning] = useState(false);
     const [selectedFormats, setSelectedFormats] = useState<string[]>(["code_128", "qr_code", "ean_13"]);
 
-    const handleResult = (code: string) => {
+    const handleResult = useCallback((code: string) => {
         setResult(code);
         const newEntry: ScanHistory = {
             id: Math.random().toString(36).substring(7),
@@ -73,27 +73,34 @@ export default function ScannerHub() {
         toast.success("Capture successful", {
             description: code,
         });
-    };
+    }, []);
 
-    const copyToClipboard = (text: string) => {
+    const copyToClipboard = useCallback((text: string) => {
         navigator.clipboard.writeText(text);
         toast.info("Copied to clipboard");
-    };
+    }, []);
 
-    const toggleFormat = (formatId: string) => {
+    const toggleFormat = useCallback((formatId: string) => {
         setSelectedFormats(prev => 
             prev.includes(formatId) 
                 ? prev.filter(f => f !== formatId) 
                 : [...prev, formatId]
         );
-    };
+    }, []);
 
-    const clearHistory = () => {
+    const clearHistory = useCallback(() => {
         setHistory([]);
         toast.info("Session logic cleared");
-    };
+    }, []);
 
-    const showMultiWarning = selectedFormats.length > 4;
+    const handleResetFormats = useCallback(() => {
+        setSelectedFormats(["code_128", "qr_code"]);
+    }, []);
+
+    const handleStartScanning = useCallback(() => setIsScanning(true), []);
+    const handleStopScanning = useCallback(() => setIsScanning(false), []);
+
+    const showMultiWarning = useMemo(() => selectedFormats.length > 4, [selectedFormats.length]);
 
     return (
         <main className="min-h-screen bg-slate-50 pt-24 pb-12 px-4 sm:px-6">
@@ -176,7 +183,7 @@ export default function ScannerHub() {
                                             <Info className="h-4 w-4" />
                                             <p className="text-[10px] font-bold uppercase tracking-wider">Engine: Hybrid Logic</p>
                                         </div>
-                                        <Button variant="ghost" size="sm" onClick={() => setSelectedFormats(["code_128", "qr_code"])} className="text-[10px] font-bold text-indigo-600 uppercase tracking-widest">Reset Defaults</Button>
+                                        <Button variant="ghost" size="sm" onClick={handleResetFormats} className="text-[10px] font-bold text-indigo-600 uppercase tracking-widest">Reset Defaults</Button>
                                     </div>
                                 </SheetContent>
                             </Sheet>
@@ -195,8 +202,8 @@ export default function ScannerHub() {
                             <div className="absolute inset-0 flex flex-col items-center justify-center text-white bg-slate-950 space-y-10 p-12 text-center overflow-hidden">
                                 <div className="absolute inset-0 pointer-events-none opacity-10 bg-[radial-gradient(circle_at_center,rgba(79,70,229,0.4),transparent)] animate-pulse" />
                                 <div className="space-y-6 relative z-10">
-                                    <div className="w-24 h-24 bg-white/5 rounded-[2rem] flex items-center justify-center mx-auto border border-white/10 backdrop-blur-md">
-                                        <Search className="h-10 w-10 text-indigo-400" />
+                                    <div className="hidden sm:flex w-24 h-24 bg-white/5 rounded-[2rem] items-center justify-center mx-auto border border-white/10 backdrop-blur-md">
+                                        <Search className="size-10 text-indigo-400" />
                                     </div>
                                     <div className="space-y-3">
                                         <h3 className="text-3xl font-bold tracking-tight">Initialize Detection</h3>
@@ -204,7 +211,7 @@ export default function ScannerHub() {
                                     </div>
                                 </div>
                                 <Button 
-                                    onClick={() => setIsScanning(true)} 
+                                    onClick={handleStartScanning} 
                                     size="lg" 
                                     className="relative z-10 rounded-2xl h-16 px-12 bg-indigo-600 hover:bg-indigo-500 font-bold text-lg shadow-2xl shadow-indigo-600/30 group transition-all hover:scale-105 active:scale-95"
                                 >
@@ -230,7 +237,7 @@ export default function ScannerHub() {
                             )}
                         </div>
                         {isScanning && (
-                             <Button variant="ghost" className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em] hover:text-destructive h-10 px-4 group" onClick={() => setIsScanning(false)}>
+                             <Button variant="ghost" className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em] hover:text-destructive h-10 px-4 group" onClick={handleStopScanning}>
                                 Pause Stream <ChevronRight className="ml-1 h-3 w-3 group-hover:translate-x-1 transition-transform" />
                             </Button>
                         )}
